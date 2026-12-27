@@ -20,7 +20,10 @@
 #include "src/__support/CPP/algorithm.h"
 #include "src/__support/CPP/new.h"
 #include "src/__support/File/file.h"
+#include "src/__support/File/file_mode.h"
+#include "src/__support/File/platform_file.h"
 #include "src/__support/alloc-checker.h"
+#include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/null_check.h"
@@ -29,7 +32,7 @@
 namespace LIBC_NAMESPACE_DECL {
 namespace {
 
-class MemoryFile : public File {
+class MemoryFile : public CustomFile {
   // The stdio buffer is separate from the memory used as the file's contents.
   // In particular, ungetc and setvbuf must not modify or free that memory.
   uint8_t stream_buffer[DEFAULT_BUFFER_SIZE];
@@ -41,7 +44,7 @@ class MemoryFile : public File {
   bool append;
 
   static FileIOResult memory_read(File *f, void *data, size_t size) {
-    auto *mf = reinterpret_cast<MemoryFile *>(f);
+    auto *mf = static_cast<MemoryFile *>(f);
     if (size == 0 || mf->position >= mf->end)
       return 0;
     size_t available = mf->end - mf->position;
@@ -52,7 +55,7 @@ class MemoryFile : public File {
   }
 
   static FileIOResult memory_write(File *f, const void *data, size_t size) {
-    auto *mf = reinterpret_cast<MemoryFile *>(f);
+    auto *mf = static_cast<MemoryFile *>(f);
     if (size == 0)
       return 0;
     size_t start = mf->append ? mf->end : mf->position;
@@ -74,7 +77,7 @@ class MemoryFile : public File {
   }
 
   static ErrorOr<off_t> memory_seek(File *f, off_t offset, int whence) {
-    auto *mf = reinterpret_cast<MemoryFile *>(f);
+    auto *mf = static_cast<MemoryFile *>(f);
     size_t base;
     switch (whence) {
     case SEEK_SET:
@@ -102,24 +105,31 @@ class MemoryFile : public File {
   }
 
   static int memory_close(File *f) {
-    auto *mf = reinterpret_cast<MemoryFile *>(f);
-    File::remove_file(mf);
-    if (mf->owns_storage)
+    auto *mf = static_cast<MemoryFile *>(f);
+    if (mf->owns_storage) {
       delete[] mf->storage;
-    delete mf;
+      mf->storage = nullptr;
+      mf->owns_storage = false;
+    }
     return 0;
   }
 
+  static void memory_destroy(File *f) { delete static_cast<MemoryFile *>(f); }
+
+  static constexpr File::Ops MEMORY_FILE_OPS{&memory_write, &memory_read,
+                                             &memory_seek, &memory_close,
+                                             &memory_destroy};
+
 public:
   MemoryFile(uint8_t *storage, size_t capacity, bool owns_storage,
-             ModeFlags mode)
-      : File(&memory_write, &memory_read, &memory_seek, &memory_close,
-             stream_buffer, sizeof(stream_buffer), _IOFBF, false, mode),
+             FileMode mode)
+      : CustomFile(&MEMORY_FILE_OPS, stream_buffer, sizeof(stream_buffer),
+                   _IOFBF, false, mode),
         storage(storage), capacity(capacity), owns_storage(owns_storage),
-        append(mode & static_cast<ModeFlags>(OpenMode::APPEND)) {
-    if (mode & static_cast<ModeFlags>(OpenMode::READ)) {
+        append(mode.is_append()) {
+    if (mode.is_read()) {
       end = capacity;
-    } else if (mode & static_cast<ModeFlags>(OpenMode::WRITE)) {
+    } else if (mode.is_write()) {
       if (capacity != 0)
         storage[0] = '\0';
     } else if (!owns_storage) {
@@ -136,9 +146,9 @@ LLVM_LIBC_FUNCTION(::FILE *, fmemopen,
                    (void *__restrict buf, size_t max_size,
                     const char *__restrict mode)) {
   LIBC_CRASH_ON_NULLPTR(mode);
-  // Use the same mode parser as fopen. Binary mode has no special effect.
-  auto flags = File::mode_flags(mode);
-  if (flags == 0) {
+
+  const FileMode file_mode(mode);
+  if (!file_mode.is_valid()) {
     libc_errno = EINVAL;
     return nullptr;
   }
@@ -155,7 +165,7 @@ LLVM_LIBC_FUNCTION(::FILE *, fmemopen,
   }
 
   AllocChecker ac;
-  auto *file = new (ac) MemoryFile(storage, max_size, owns_storage, flags);
+  auto *file = new (ac) MemoryFile(storage, max_size, owns_storage, file_mode);
   if (!ac) {
     if (owns_storage)
       delete[] storage;

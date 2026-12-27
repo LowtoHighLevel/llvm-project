@@ -42,8 +42,8 @@ def escape_binary(message):
     Escape the binary message using the process described in the GDB server
     protocol documentation.
 
-    Most bytes are sent through as-is, but $, #, and { are escaped by writing
-    a { followed by the original byte mod 0x20.
+    Most bytes are sent through as-is, but $, #, and } are escaped by writing
+    a } followed by the original byte XOR 0x20.
     """
     out = ""
     for c in message:
@@ -505,6 +505,25 @@ class MockGDBServerResponder:
 
     class UnexpectedPacketException(Exception):
         pass
+
+
+class MockGDBServerXMLResponder(MockGDBServerResponder):
+    def __init__(self, docs, register_data):
+        super().__init__()
+        self.docs = docs
+        self.register_data = register_data
+
+    def qXferRead(self, obj, annex, offset, length):
+        try:
+            return self.docs[annex], False
+        except KeyError:
+            return None, False
+
+    def readRegister(self, regnum):
+        return "E01"
+
+    def readRegisters(self):
+        return self.register_data
 
 
 class ServerChannel(ABC):
