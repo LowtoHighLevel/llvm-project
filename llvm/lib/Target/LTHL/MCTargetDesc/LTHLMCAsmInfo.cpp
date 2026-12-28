@@ -11,7 +11,7 @@
 using namespace llvm;
 
 LTHLMCAsmInfo::LTHLMCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
-    : MCAsmInfoELF(Options) {
+  : MCAsmInfoELF(TT, Options) {
   CodePointerSize = 4;
   CalleeSaveStackSlotSize = 4;
 
@@ -20,17 +20,17 @@ LTHLMCAsmInfo::LTHLMCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   CommentString = "#";
   SupportsDebugInformation = true;
 
-  ExceptionsType = ExceptionHandling::None;
+  //ExceptionsType = ExceptionHandling::None;
 }
 
 LTHLMCAsmInfoNoABI::LTHLMCAsmInfoNoABI(const Triple &TT,
 				       const MCTargetOptions &Options)
-      : MCAsmInfo(Options) {
+  : MCAsmInfo(Options) {
   CodePointerSize = 4;
   CalleeSaveStackSlotSize = 4;
   MinInstAlignment = 4;
   CommentString = "#";
 
   SupportsDebugInformation = false;
-  ExceptionsType = ExceptionHandling::None;
+  //ExceptionsType = ExceptionHandling::None;
 }

@@ -82,7 +82,6 @@ def IsEABIVersion
 def IsLongDoubleX87 : LibcallPredicate<[{LongDoubleFormat == LongDoubleFormat::X87DoubleExtended}]>;
 def IsLongDoubleF128 : LibcallPredicate<[{LongDoubleFormat == LongDoubleFormat::IEEEquad}]>;
 def IsLongDoublePPCF128 : LibcallPredicate<[{LongDoubleFormat == LongDoubleFormat::PPCDoubleDouble}]>;
-
 def IsAMDGPU : LibcallPredicate<[{TT.isAMDGPU()}]>;
 def IsARM : LibcallPredicate<[{TT.isARM()}]>;
 def IsThumb : LibcallPredicate<[{TT.isThumb()}]>;
@@ -4779,8 +4778,9 @@ def LanaiSystemLibrary
 def isLTHL : RuntimeLibcallAvailability<(all_of IsLTHL)>;
 
 def LTHLSystemLibrary
-    : SystemRuntimeLibrary<isLTHL, (add DefaultRuntimeLibcallImpls,
-                                       __stack_chk_fail, __stack_chk_guard)>;
+    : SystemRuntimeLibrary<isLTHL,
+			  ["compiler-rt", "libatomic", "llvm-client-runtime",
+                           "libm", "libc", "unwind"]>;
 
 //===----------------------------------------------------------------------===//
 // Mips16 Runtime Libcalls

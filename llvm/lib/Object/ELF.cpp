@@ -191,6 +191,9 @@ StringRef llvm::object::getELFRelocationTypeName(uint32_t Machine,
   case ELF::EM_LTHL:
     switch (Type) {
 #include "llvm/BinaryFormat/ELFRelocs/LTHL.def"
+    default:
+      break;
+    }
   case ELF::EM_NANOMIPS:
     switch (Type) {
 #include "llvm/BinaryFormat/ELFRelocs/NanoMips.def"

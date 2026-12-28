@@ -36,23 +36,18 @@ static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
 }
 
 LTHLTargetMachine::LTHLTargetMachine(const Target &T, const Triple &TT,
-                                      StringRef CPU, StringRef FS,
-                                      const TargetOptions &Options,
-                                      std::optional<Reloc::Model> RM,
-                                      std::optional<CodeModel::Model> CM,
-                                      CodeGenOptLevel OL, bool JIT)
-    : CodeGenTargetMachineImpl(T, TT.computeDataLayout(), TT, CPU, FS,
-                                Options, getEffectiveRelocModel(RM),
-                                getEffectiveCodeModel(CM, CodeModel::Small),
-                                OL),
-      // Generic ELF object-file lowering. LTHL has no unusual section
-      // requirements yet, so there's no LTHLTargetObjectFile subclass --
-      // add one if/when that changes.
+                                     StringRef CPU, StringRef FS,
+                                     const TargetOptions &Options,
+                                     std::optional<Reloc::Model> RM,
+                                     std::optional<CodeModel::Model> CM,
+                                     CodeGenOptLevel OL, bool JIT)
+    : CodeGenTargetMachineImpl(T, TT, CPU, FS, Options,
+                               getEffectiveRelocModel(RM),
+                               getEffectiveCodeModel(CM, CodeModel::Small), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
       Subtarget(TT, CPU, /*TuneCPU=*/CPU, FS, *this) {
   initAsmInfo();
 }
-
 LTHLTargetMachine::~LTHLTargetMachine() = default;
 
 namespace {

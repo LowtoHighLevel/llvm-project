@@ -12,8 +12,10 @@
 // MCAsmBackend -> ELFObjectWriter). Doc source: arch-base.md v2
 // (https://raw.githubusercontent.com/LowtoHighLevel/markdown-source/refs/heads/main/docs/v2/arch-base.md).
 //
-//===----------------------------------------------------------------------===//
-
+//===----------------------------------------------------------------------===/
+#include "InputFiles.h"
+#include "Relocations.h"
+#include "RelocScan.h"
 #include "Symbols.h"
 #include "Target.h"
 #include "llvm/BinaryFormat/ELF.h"
@@ -27,14 +29,17 @@ using namespace lld;
 using namespace lld::elf;
 
 namespace {
-class LTHL final : public TargetInfo {
+  class LTHL final : public TargetInfo {
 public:
-  LTHL(Ctx &);
+  LTHL(Ctx &ctx);
   RelExpr getRelExpr(RelType type, const Symbol &s,
-                      const uint8_t *loc) const override;
+                     const uint8_t *loc) const override;
   void relocate(uint8_t *loc, const Relocation &rel,
                 uint64_t val) const override;
+  void scanSectionImpl(InputSection &sec, ArrayRef<Elf_Rela> rels,
+                       unsigned shard) override;
 };
+
 } // namespace
 
 LTHL::LTHL(Ctx &ctx) : TargetInfo(ctx) {
@@ -97,5 +102,41 @@ void LTHL::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     Err(ctx) << getErrorLoc(ctx, loc) << "unrecognized relocation " << rel.type;
   }
 }
+
+void LTHL::scanSectionImpl(InputSection &sec, ArrayRef<Elf_Rela> rels,
+                           unsigned shard) {
+  RelocScan rs(ctx, &sec, shard);
+  sec.relocations.reserve(rels.size());
+  for (const Elf_Rela &rel : rels) {
+    uint32_t symIdx = rel.getSymbol(false);
+    Symbol &sym = sec.file->getSymbol(symIdx);
+    uint64_t offset = rel.r_offset;
+    RelType type = rel.getType(false);
+    if (sym.isUndefined() && symIdx != 0 &&
+        rs.maybeReportUndefined(cast<Undefined>(sym), offset))
+      continue;
+    int64_t addend = rel.r_addend;
+    switch (type) {
+    case R_LTHL_NONE:
+      continue;
+
+    case R_LTHL_PC16:
+      rs.processR_PC(type, offset, addend, sym);
+      continue;
+
+    case R_LTHL_ABS24:
+    case R_LTHL_ABS32:
+      rs.process(R_ABS, type, offset, sym, addend);
+      continue;
+
+    default:
+      Err(ctx) << getErrorLoc(ctx, sec.content().data() + offset)
+               << "unknown relocation (" << type.v << ") against symbol "
+               << &sym;
+      continue;
+    }
+  }
+}
+
 
 void elf::setLTHLTargetInfo(Ctx &ctx) { ctx.target.reset(new LTHL(ctx)); }
