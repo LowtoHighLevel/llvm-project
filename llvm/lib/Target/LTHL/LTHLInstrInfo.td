@@ -24,6 +24,17 @@ def simm16 : Operand<i32> {
   let DecoderMethod = "decodeSImmOperand<16>";
 }
 
+// Special register identifier.
+//
+// EXT_STATUS initially defines:
+// 0 = FLAGS
+// 1 = ARCHID
+// 2 = EXTENSIONS
+
+def srid : Operand<i32> {
+    let DecoderMethod = "decodeUImmOperand<8>";
+}
+
 // PC-relative branch target, stored as a signed word-aligned offset.
 def brtarget : Operand<OtherVT> {
   let EncoderMethod = "getBranchTargetOpValue";
@@ -57,6 +68,7 @@ def LTHL_PATCHABLE_TYPED_EVENT_CALL : TargetSpecializedStandardPseudoInstruction
   let Namespace = "LTHL";
   let InOperandList = (ins GPR:$src1, GPR:$src2, GPR:$src3);
 }
+
 
 //===----------------------------------------------------------------------===//
 // Base instruction class: every YourArch instruction is exactly 32 bits.
@@ -192,6 +204,24 @@ class FormJRG<bits<3> opc, bits<5> cond, dag outs, dag ins, string asmstr,
   let Inst{15-0} = 0;
 }
 
+//===----------------------------------------------------------------------===//
+// EXT1 instruction format
+//
+// 110 CMD(5) PAYLOAD(24)
+//
+// All EXT1 instructions are 32 bits.
+//===----------------------------------------------------------------------===//
+
+class FormEXT1<
+    bits<5> cmd,
+    dag outs,
+    dag ins,
+    string asmstr,
+    list<dag> pattern
+> : LTHLInst<0b110, outs, ins, asmstr, pattern> {
+
+  let Inst{28-24} = cmd;
+}
 
 // A separate, lightweight base for pseudo instructions — no real Inst
 // encoding required, since these never reach the MCCodeEmitter.
@@ -205,6 +235,7 @@ class LTHLPseudo<dag outs, dag ins, string asmstr, list<dag> pattern>
   let isPseudo = 1;
   let isCodeGenOnly = 1;
 }
+
 
 //===----------------------------------------------------------------------===//
 // Custom SelectionDAG nodes used only by LTHLISelLowering's LowerCall/
@@ -463,6 +494,76 @@ def RET : FormJRG<0x5, COND_ABS.Value, (outs), (ins), "jr r26", []> {
 }
 
 def : InstAlias<"ret", (RET)>;
+
+
+// GET_SUPPORTED
+//
+// Returns the supported extension bitset.
+//
+// Encoding:
+// 110 00000 0000000000000000 outreg(8)
+//
+def GET_SUPPORTED : FormEXT1<
+    0b00000,
+    (outs GPR:$rd),
+    (ins),
+    "get_supported $rd",
+    []
+> {
+    bits<5> rd;
+
+    let Inst{23-8} = 0;
+    let Inst{7-5} = 0;
+    let Inst{4-0} = rd;
+}
+
+// MFSR
+//
+// Move From Special Register
+//
+// rd = SpecialRegister[srid]
+//
+let Uses = [FLAGS] in
+def MFSR : FormEXT1<
+    0b00001,
+    (outs GPR:$rd),
+    (ins srid:$srid),
+    "mfsr $rd, $srid",
+    []
+> {
+    bits<5> rd;
+    bits<8> srid;
+
+    let Inst{23-16} = srid;
+    let Inst{15-8} = 0;
+
+    let Inst{7-5} = 0;
+    let Inst{4-0} = rd;
+}
+
+// MTSR
+//
+// Move To Special Register
+//
+// SpecialRegister[srid] = rs
+//
+let Uses = [FLAGS] in
+def MTSR : FormEXT1<
+    0b00010,
+    (outs),
+    (ins srid:$srid, GPR:$rs),
+    "mtsr $srid, $rs",
+    []
+> {
+    bits<8> srid;
+    bits<5> rs;
+
+    let Inst{23-16} = srid;
+    let Inst{15-8} = 0;
+
+    let Inst{7-5} = 0;
+    let Inst{4-0} = rs;
+}
 
 // RET_PSEUDO: selected from LTHLretglue in place of RET directly. This
 // indirection exists for the same reason CALL_PSEUDO stays a pseudo

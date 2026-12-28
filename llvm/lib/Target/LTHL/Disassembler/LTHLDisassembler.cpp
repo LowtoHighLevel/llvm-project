@@ -107,6 +107,21 @@ static DecodeStatus decodeBranchTarget(MCInst &Inst, uint64_t Imm,
   return MCDisassembler::Success;
 }
 
+template <unsigned N>
+static DecodeStatus decodeUImmOperand(
+    MCInst &Inst,
+    uint64_t Imm,
+    uint64_t Address,
+    const MCDisassembler *Decoder
+) {
+    if (Imm >= (1ULL << N))
+        return MCDisassembler::Fail;
+
+    Inst.addOperand(MCOperand::createImm(Imm));
+
+    return MCDisassembler::Success;
+}
+
 #include "LTHLGenDisassemblerTables.inc"
 
 DecodeStatus LTHLDisassembler::getInstruction(MCInst &Instr, uint64_t &Size,
@@ -139,3 +154,4 @@ DecodeStatus LTHLDisassembler::getInstruction(MCInst &Instr, uint64_t &Size,
   Size = 4;
   return MCDisassembler::Fail;
 }
+
