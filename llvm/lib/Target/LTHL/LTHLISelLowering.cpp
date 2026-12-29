@@ -94,7 +94,13 @@ LTHLTargetLowering::LTHLTargetLowering(const TargetMachine &TM,
     // inserters.
     setOperationAction(ISD::SIGN_EXTEND_INREG, VT, Expand);
   }
-
+  setLoadExtAction(ISD::ZEXTLOAD, MVT::i32, MVT::i1, Custom);
+  setLoadExtAction(ISD::SEXTLOAD, MVT::i32, MVT::i1, Custom);
+  setLoadExtAction(ISD::EXTLOAD, MVT::i32, MVT::i1, Custom);
+  
+  setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i32, Expand);
+  setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
+  
   setMinFunctionAlignment(Align(4));
   setPrefFunctionAlignment(Align(4));
 }
@@ -154,28 +160,35 @@ SDValue LTHLTargetLowering::LowerLOAD(SDValue Op, SelectionDAG &DAG) const {
   assert(ExtType != ISD::NON_EXTLOAD &&
          "only extending loads are ever marked Custom");
   SDLoc DL(Op);
-  EVT MemVT = LD->getMemoryVT(); // This is i8 or i16
-  unsigned Bits = MemVT.getSizeInBits();
+  EVT MemVT = LD->getMemoryVT();
+  unsigned Bits = MemVT.getSizeInBits(); // 1, 8, or 16
 
   SDValue Chain = LD->getChain();
 
   SDVTList VTs = DAG.getVTList(MVT::i32, MVT::Other);
   SDValue Ops[] = { Chain, LD->getBasePtr() };
-  unsigned LoadOpc = (Bits == 8) ? LTHLISD::LOAD8 : LTHLISD::LOAD16;
+  unsigned LoadOpc = (Bits <= 8) ? LTHLISD::LOAD8 : LTHLISD::LOAD16;
+  EVT AccessVT = (Bits == 1) ? EVT(MVT::i8) : MemVT;
+  
   SDValue RawWord = DAG.getMemIntrinsicNode(
-      LoadOpc, DL, VTs, Ops, MemVT,
-      LD->getMemOperand());
-
+                                            LoadOpc, DL, VTs, Ops, AccessVT,
+                                            LD->getMemOperand());
   Chain = RawWord.getValue(1);
-
-  uint32_t Mask = (Bits == 8) ? 0xFFu : 0xFFFFu;
+  
+  uint32_t Mask =
+    (Bits == 1) ? 0x1u :
+    (Bits == 8) ? 0xFFu :
+                  0xFFFFu;
   SDValue Masked = DAG.getNode(ISD::AND, DL, MVT::i32, RawWord,
                                 DAG.getConstant(Mask, DL, MVT::i32));
 
   SDValue Result;
   if (ExtType == ISD::SEXTLOAD) {
-    uint32_t SignBit = (Bits == 8) ? 0x80u : 0x8000u;
-    SDValue Toggled = DAG.getNode(ISD::XOR, DL, MVT::i32, Masked,
+uint32_t SignBit =
+    (Bits == 1) ? 0x1u :
+    (Bits == 8) ? 0x80u :
+                  0x8000u;
+ SDValue Toggled = DAG.getNode(ISD::XOR, DL, MVT::i32, Masked,
                                    DAG.getConstant(SignBit, DL, MVT::i32));
     Result = DAG.getNode(ISD::SUB, DL, MVT::i32, Toggled,
                          DAG.getConstant(SignBit, DL, MVT::i32));
@@ -186,21 +199,52 @@ SDValue LTHLTargetLowering::LowerLOAD(SDValue Op, SelectionDAG &DAG) const {
   return DAG.getMergeValues({Result, Chain}, DL);
 }
 
-SDValue LTHLTargetLowering::LowerSTORE(SDValue Op, SelectionDAG &DAG) const {
+SDValue LTHLTargetLowering::LowerSTORE(
+    SDValue Op,
+    SelectionDAG &DAG
+) const {
   auto *ST = cast<StoreSDNode>(Op);
-  assert(ST->isTruncatingStore() && "only truncating stores are ever marked Custom");
+
+  assert(ST->isTruncatingStore() &&
+         "only truncating stores are ever marked Custom");
+
   SDLoc DL(Op);
-  EVT MemVT = ST->getMemoryVT(); // Get original sub-word memory type (i8/i16)
+
+  EVT MemVT = ST->getMemoryVT();
   unsigned Bits = MemVT.getSizeInBits();
+
+  assert((Bits == 1 || Bits == 8 || Bits == 16) &&
+         "unsupported subword store width");
 
   SDValue Chain = ST->getChain();
 
   SDVTList VTs = DAG.getVTList(MVT::Other);
-  SDValue Ops[] = { Chain, ST->getValue(), ST->getBasePtr() };
-  unsigned StoreOpc = (Bits == 8) ? LTHLISD::STORE8 : LTHLISD::STORE16;
+
+  SDValue Ops[] = {
+      Chain,
+      ST->getValue(),
+      ST->getBasePtr()
+  };
+
+  /*
+   * i1 and i8 both use an 8-bit store.
+   */
+  unsigned StoreOpc =
+      (Bits <= 8) ? LTHLISD::STORE8
+                  : LTHLISD::STORE16;
+
+  EVT AccessVT =
+      (Bits == 1) ? EVT(MVT::i8)
+                  : MemVT;
+
   return DAG.getMemIntrinsicNode(
-      StoreOpc, DL, VTs, Ops, MemVT,
-      ST->getMemOperand());
+      StoreOpc,
+      DL,
+      VTs,
+      Ops,
+      AccessVT,
+      ST->getMemOperand()
+  );
 }
 
 SDValue LTHLTargetLowering::LowerGlobalAddress(SDValue Op,

@@ -24,6 +24,10 @@ def simm16 : Operand<i32> {
   let DecoderMethod = "decodeSImmOperand<16>";
 }
 
+def IntVectorOp : Operand<i32> {
+    let PrintMethod = "printOperand";
+}
+
 // Special register identifier.
 //
 // EXT_STATUS initially defines:
@@ -563,6 +567,94 @@ def MTSR : FormEXT1<
 
     let Inst{7-5} = 0;
     let Inst{4-0} = rs;
+}
+
+// ENTERU
+//
+// Enter user mode and jump to the address
+// contained in the source register.
+//
+// Encoding:
+// 110 00011 00000000 00000000 ADDRREG(8)
+//
+let isBranch = 1,
+    isTerminator = 1,
+    isBarrier = 1,
+    isIndirectBranch = 1 in
+def ENTERU : FormEXT1<
+    0b00011,
+    (outs),
+    (ins GPR:$target),
+    "enteru $target",
+    []
+> {
+    bits<5> target;
+
+    let Inst{23-8} = 0;
+    let Inst{7-5} = 0;
+    let Inst{4-0} = target;
+}
+
+// INT
+//
+// Trigger software interrupt using the specified vector.
+//
+// Encoding:
+// 110 00100 0000000000000000 VECTOR(8)
+
+let isTerminator = 1,
+    isBarrier = 1,
+    hasSideEffects = 1 in
+def INT : FormEXT1<
+    0b00100,
+    (outs),
+    (ins IntVectorOp:$vector),
+    "int $vector",
+    []
+> {
+    bits<8> vector;
+
+    let Inst{23-8} = 0;
+    let Inst{7-0} = vector;
+}
+
+// IRET
+//
+// Return from interrupt.
+//
+// Encoding:
+// 110 00101 000000000000000000000000
+
+let isTerminator = 1,
+    isBarrier = 1,
+    hasSideEffects = 1 in
+def IRET : FormEXT1<
+    0b00101,
+    (outs),
+    (ins),
+    "iret",
+    []
+> {
+    let Inst{23-0} = 0;
+}
+
+// TLBFLUSH
+//
+// Invalidate all cached virtual-to-physical
+// address translations.
+//
+// Encoding:
+// 110 00110 000000000000000000000000
+
+let hasSideEffects = 1 in
+def TLBFLUSH : FormEXT1<
+    0b00110,
+    (outs),
+    (ins),
+    "tlbflush",
+    []
+> {
+    let Inst{23-0} = 0;
 }
 
 // RET_PSEUDO: selected from LTHLretglue in place of RET directly. This
