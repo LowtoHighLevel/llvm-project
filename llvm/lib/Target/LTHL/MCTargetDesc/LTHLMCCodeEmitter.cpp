@@ -15,7 +15,7 @@
 #include "MCTargetDesc/LTHLFixupKinds.h"
 #include "MCTargetDesc/LTHLMCCodeEmitter.h"
 #include "MCTargetDesc/LTHLMCTargetDesc.h"
-
+#include "MCTargetDesc/LTHLMCExpr.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
@@ -27,6 +27,7 @@
 #include "llvm/Support/EndianStream.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h" // isInt<N>
+
 
 #define DEBUG_TYPE "mccodeemitter"
 
@@ -96,9 +97,54 @@ LTHLMCCodeEmitter::getMachineOpValue(const MCInst &MI, const MCOperand &MO,
   // existing to apply the fixup (see this file's header comment).
   assert(MO.isExpr() &&
          "operand is neither a register, an immediate, nor an expression");
-  Fixups.push_back(MCFixup::create(0, MO.getExpr(),
-                                    MCFixupKind(LTHL::fixup_lthl_imm24),
-                                    /*PCRel=*/false));
+
+  /*
+   * Default symbolic LD relocation.
+   *
+   * ld r5, symbol
+   *
+   * Uses the existing 24-bit absolute relocation.
+   */
+  MCFixupKind Kind =
+    MCFixupKind(LTHL::fixup_lthl_imm24);
+
+  /*
+   * Check for LTHL-specific relocation modifiers.
+   *
+   * ld r5, %hi(symbol)
+   * ld r5, %lo(symbol)
+   */
+  if (const auto *Expr =
+      dyn_cast<LTHLMCExpr>(MO.getExpr())) {
+
+    switch (Expr->getVariantKind()) {
+
+    case LTHLMCExpr::VK_LTHL_HI:
+      Kind = MCFixupKind(
+                         LTHL::fixup_lthl_hi16
+                         );
+      break;
+
+    case LTHLMCExpr::VK_LTHL_LO:
+      Kind = MCFixupKind(
+                         LTHL::fixup_lthl_lo16
+                         );
+      break;
+    }
+  }
+
+  /*
+   * Emit the relocation fixup.
+   */
+  Fixups.push_back(
+                   MCFixup::create(
+                                   0,
+                                   MO.getExpr(),
+                                   Kind,
+                                   /*PCRel=*/false
+                                   )
+                   );
+
   return 0;
 }
 

@@ -13,7 +13,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineInstrBundle.h"
 #include "llvm/Support/ErrorHandling.h"
-
+#include "llvm/ADT/Twine.h"
 #define GET_INSTRINFO_CTOR_DTOR
 #include "LTHLGenInstrInfo.inc"
 
@@ -272,6 +272,131 @@ unsigned LTHLInstrInfo::removeBranch(MachineBasicBlock &MBB,
 
 bool LTHLInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   switch (MI.getOpcode()) {
+  case LTHL::LA_PSEUDO: {
+    MachineBasicBlock &MBB = *MI.getParent();
+    DebugLoc DL = MI.getDebugLoc();
+
+    Register Dst = MI.getOperand(0).getReg();
+    const MachineOperand &Addr = MI.getOperand(1);
+
+    /*
+     * R29 is reserved for post-RA scratch operations.
+     *
+     * LA_PSEUDO must not use it as its destination.
+     */
+    assert(Dst != LTHL::R29 &&
+           "LA_PSEUDO destination cannot be R29");
+
+    /*
+     * Materialize a full 32-bit address:
+     *
+     *   LD  Dst, %hi(symbol)
+     *
+     *   ADD Dst, Dst, Dst
+     *   ... 16 times
+     *
+     *   LD  R29, %lo(symbol)
+     *   OR  Dst, Dst, R29
+     *
+     * The linker resolves both relocations.
+     */
+
+    MachineInstr *First = nullptr;
+
+    /*
+     * Emit the upper 16 bits.
+     */
+    MachineInstrBuilder HiLoad =
+      BuildMI(MBB, MI, DL, get(LTHL::LD), Dst);
+
+    if (Addr.isImm()) {
+      uint32_t Value =
+        static_cast<uint32_t>(Addr.getImm());
+
+      HiLoad.addImm((Value >> 16) & 0xFFFFu);
+
+    } else {
+      MachineOperand HiAddr = Addr;
+
+      HiAddr.setTargetFlags(LTHLII::MO_HI16);
+
+      HiLoad.add(HiAddr);
+    }
+
+    First = HiLoad.getInstr();
+
+    /*
+     * Shift the upper half left by 16 bits.
+     *
+     * LTHLv2 has no logical shift instruction,
+     * but ADD x,x,x doubles the value.
+     */
+    for (unsigned I = 0; I < 16; ++I) {
+      BuildMI(
+              MBB,
+              MI,
+              DL,
+              get(LTHL::ADD),
+              Dst
+              )
+        .addReg(Dst)
+        .addReg(Dst);
+    }
+
+    /*
+     * Emit the lower 16 bits into R29.
+     */
+    MachineInstrBuilder LoLoad =
+      BuildMI(
+              MBB,
+              MI,
+              DL,
+              get(LTHL::LD),
+              LTHL::R29
+              );
+
+    if (Addr.isImm()) {
+      uint32_t Value =
+        static_cast<uint32_t>(Addr.getImm());
+
+      LoLoad.addImm(Value & 0xFFFFu);
+
+    } else {
+      MachineOperand LoAddr = Addr;
+
+      LoAddr.setTargetFlags(LTHLII::MO_LO16);
+
+      LoLoad.add(LoAddr);
+    }
+
+    /*
+     * Combine the upper and lower halves.
+     */
+    MachineInstrBuilder Combine =
+      BuildMI(
+              MBB,
+              MI,
+              DL,
+              get(LTHL::OR),
+              Dst
+              )
+      .addReg(Dst)
+      .addReg(LTHL::R29);
+
+    /*
+     * Keep the entire address construction
+     * sequence together.
+     */
+    finalizeBundle(
+                   MBB,
+                   First->getIterator(),
+                   std::next(Combine.getInstr()->getIterator())
+                   );
+
+    MBB.erase(MI);
+
+    return true;
+  }   
   case LTHL::CALL_PSEUDO: {
     MachineBasicBlock &MBB = *MI.getParent();
     DebugLoc DL = MI.getDebugLoc();
@@ -292,7 +417,7 @@ bool LTHLInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
     // LTHLFrameLowering::adjustReg for the same convention; it's
     // globally reserved, so nothing else can be live in it here.
     MachineInstr &LoadOffset =
-        *BuildMI(MBB, MI, DL, get(LTHL::LD), LTHL::R29).addImm(8);
+      *BuildMI(MBB, MI, DL, get(LTHL::LD), LTHL::R29).addImm(8);
     BuildMI(MBB, MI, DL, get(LTHL::ADDPC), LTHL::R26).addReg(LTHL::R29);
 
     // CALL_PSEUDO was declared with just (ins GPR:$target), but the
@@ -357,11 +482,214 @@ bool LTHLInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
     Register Dst = MI.getOperand(0).getReg();
     Register Resolved = MI.getOperand(1).getReg();
     BuildMI(MBB, MI, DL, get(LTHL::ADD), Dst)
-        .addReg(Resolved)
-        .addReg(LTHL::R0);
+      .addReg(Resolved)
+      .addReg(LTHL::R0);
     MBB.erase(MI);
     return true;
   }
+  case LTHL::BR_CC_PSEUDO: {
+    MachineBasicBlock &MBB = *MI.getParent();
+    DebugLoc DL = MI.getDebugLoc();
+
+    Register LHS = MI.getOperand(0).getReg();
+    Register RHS = MI.getOperand(1).getReg();
+
+    auto CC = static_cast<ISD::CondCode>(
+                                         MI.getOperand(2).getImm());
+
+    MachineBasicBlock *Dest =
+      MI.getOperand(3).getMBB();
+
+    MachineBasicBlock *FalseSucc = nullptr;
+
+    for (MachineBasicBlock *Succ : MBB.successors()) {
+      if (Succ != Dest) {
+        FalseSucc = Succ;
+        break;
+      }
+    }
+
+    assert(FalseSucc &&
+           "BR_CC_PSEUDO requires a false successor");
+
+    // R29 is reserved for post-RA scratch operations.
+    MachineInstr &Cmp =
+      *BuildMI(MBB, MI, DL, get(LTHL::SUB), LTHL::R29)
+      .addReg(LHS)
+      .addReg(RHS);
+
+    MachineInstr *Last = nullptr;
+
+    auto emitBranch = [&](unsigned Opcode,
+                          MachineBasicBlock *Target) {
+      MachineInstrBuilder B =
+        BuildMI(MBB, MI, DL, get(Opcode)).addMBB(Target);
+      
+      Last = B.getInstr();
+    };
+    
+    switch (CC) {
+    case ISD::SETEQ:
+      emitBranch(LTHL::JZ, Dest);
+      emitBranch(LTHL::J, FalseSucc);
+      break;
+
+    case ISD::SETNE:
+      emitBranch(LTHL::JZ, FalseSucc);
+      emitBranch(LTHL::J, Dest);
+      break;
+
+    case ISD::SETUGE:
+      emitBranch(LTHL::JC, Dest);
+      emitBranch(LTHL::J, FalseSucc);
+      break;
+
+    case ISD::SETULT:
+      emitBranch(LTHL::JC, FalseSucc);
+      emitBranch(LTHL::J, Dest);
+      break;
+
+    case ISD::SETULE:
+      emitBranch(LTHL::JZ, Dest);
+      emitBranch(LTHL::JC, FalseSucc);
+      emitBranch(LTHL::J, Dest);
+      break;
+
+    case ISD::SETUGT:
+      emitBranch(LTHL::JZ, FalseSucc);
+      emitBranch(LTHL::JC, Dest);
+      emitBranch(LTHL::J, FalseSucc);
+      break;
+    case ISD::SETLT:
+    case ISD::SETLE:
+    case ISD::SETGT:
+    case ISD::SETGE: {
+      MachineFunction *MF = MBB.getParent();
+
+      const bool IsLess =
+        CC == ISD::SETLT ||
+        CC == ISD::SETLE;
+
+      const bool IncludeEqual =
+        CC == ISD::SETLE ||
+        CC == ISD::SETGE;
+
+      const bool ExcludeEqual =
+        CC == ISD::SETGT;
+
+      /*
+       * Signed comparisons:
+       *
+       * LT: N != V
+       * LE: Z || (N != V)
+       * GT: !Z && (N == V)
+       * GE: N == V
+       *
+       * We need an additional block because
+       * the ISA only provides individual
+       * flag-testing branches.
+       */
+
+      MachineBasicBlock *NSetBB =
+        MF->CreateMachineBasicBlock(
+                                    MBB.getBasicBlock()
+                                    );
+
+      MF->insert(
+                 std::next(MBB.getIterator()),
+                 NSetBB
+                 );
+
+      MBB.addSuccessor(NSetBB);
+
+      NSetBB->addSuccessor(Dest);
+      NSetBB->addSuccessor(FalseSucc);
+
+      /*
+       * Handle equality first.
+       */
+      if (IncludeEqual) {
+        emitBranch(LTHL::JZ, Dest);
+      } else if (ExcludeEqual) {
+        emitBranch(LTHL::JZ, FalseSucc);
+      }
+
+      /*
+       * Branch depending on N.
+       *
+       * N = 0:
+       *   LT if V = 1
+       *   GE if V = 0
+       *
+       * N = 1:
+       *   LT if V = 0
+       *   GE if V = 1
+       */
+      emitBranch(LTHL::JN, NSetBB);
+
+      /*
+       * N = 0 path.
+       */
+      if (IsLess) {
+        emitBranch(LTHL::JV, Dest);
+        emitBranch(LTHL::J, FalseSucc);
+      } else {
+        emitBranch(LTHL::JV, FalseSucc);
+        emitBranch(LTHL::J, Dest);
+      }
+
+      /*
+       * N = 1 path.
+       */
+      if (IsLess) {
+        BuildMI(
+                *NSetBB,
+                NSetBB->end(),
+                DL,
+                get(LTHL::JV)
+                ).addMBB(FalseSucc);
+
+        BuildMI(
+                *NSetBB,
+                NSetBB->end(),
+                DL,
+                get(LTHL::J)
+                ).addMBB(Dest);
+      } else {
+        BuildMI(
+                *NSetBB,
+                NSetBB->end(),
+                DL,
+                get(LTHL::JV)
+                ).addMBB(Dest);
+
+        BuildMI(
+                *NSetBB,
+                NSetBB->end(),
+                DL,
+                get(LTHL::J)
+                ).addMBB(FalseSucc);
+      }
+
+      break;
+    }
+    default:
+      report_fatal_error(
+                         Twine("LTHL: unsupported BR_CC condition code: ") +
+                         Twine(static_cast<unsigned>(CC)));
+    }
+
+    // Keep the comparison and all dependent branches together.
+    finalizeBundle(
+                   MBB,
+                   Cmp.getIterator(),
+                   std::next(Last->getIterator())
+                   );
+
+    MBB.erase(MI);
+    return true;
+  }
+
   case LTHL::ZERO_TEST_BR_PSEUDO: {
     // See ZERO_TEST_BR_PSEUDO's comment in LTHLInstrInfo.td: the real
     // SUB+JZ+J sequence is built here, post-RA, specifically so nothing
@@ -403,6 +731,7 @@ bool LTHLInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
     MBB.erase(MI);
     return true;
   }
+    
   }
   return false;
 }

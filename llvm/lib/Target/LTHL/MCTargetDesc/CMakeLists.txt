@@ -5,7 +5,8 @@ add_llvm_component_library(LLVMLTHLDesc
   LTHLMCAsmInfo.cpp
   LTHLMCCodeEmitter.cpp
   LTHLMCTargetDesc.cpp
-
+  LTHLMCExpr.cpp
+  
   LINK_COMPONENTS
   MC
   Support

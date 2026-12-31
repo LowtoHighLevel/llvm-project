@@ -88,6 +88,33 @@ void LTHL::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     write32le(loc, (insn & 0xFF000000) | (val & 0xFFFFFF));
     break;
   }
+  case R_LTHL_HI16: {
+    uint32_t insn = read32le(loc);
+
+    uint32_t hi =
+      (static_cast<uint32_t>(val) >> 16) & 0xFFFFu;
+
+    write32le(
+              loc,
+              (insn & 0xFFFF0000u) | hi
+              );
+
+    break;
+  }
+
+  case R_LTHL_LO16: {
+    uint32_t insn = read32le(loc);
+
+    uint32_t lo =
+      static_cast<uint32_t>(val) & 0xFFFFu;
+
+    write32le(
+              loc,
+              (insn & 0xFFFF0000u) | lo
+              );
+
+    break;
+  }
   case R_LTHL_ABS32:
     // Reserved for `calltarget`, which isn't attached to any concrete
     // instruction yet (see LTHLFixupKinds.h) -- this path is currently
@@ -126,6 +153,8 @@ void LTHL::scanSectionImpl(InputSection &sec, ArrayRef<Elf_Rela> rels,
 
     case R_LTHL_ABS24:
     case R_LTHL_ABS32:
+    case R_LTHL_HI16:
+    case R_LTHL_LO16:
       rs.process(R_ABS, type, offset, sym, addend);
       continue;
 

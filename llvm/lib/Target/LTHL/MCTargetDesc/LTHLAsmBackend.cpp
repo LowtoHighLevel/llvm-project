@@ -51,10 +51,32 @@ static uint64_t adjustFixupValue(const MCFixup &Fixup, uint64_t Value,
     int64_t SVal = int64_t(Value);
     if (SVal < -8388608 || SVal > 8388607)
       Ctx.reportError(Fixup.getLoc(),
-                       "value out of range for 24-bit signed immediate "
-                       "fixup");
+                      "value out of range for 24-bit signed immediate "
+                      "fixup");
     return Value & 0xFFFFFF;
   }
+  case LTHL::fixup_lthl_hi16: {
+    /*
+     * Extract bits 31:16 of the resolved
+     * 32-bit symbol address.
+     *
+     * Example:
+     * 0x80101234 -> 0x8010
+     */
+    return (Value >> 16) & 0xFFFFu;
+  }
+
+  case LTHL::fixup_lthl_lo16: {
+    /*
+     * Extract bits 15:0 of the resolved
+     * 32-bit symbol address.
+     *
+     * Example:
+     * 0x80101234 -> 0x1234
+     */
+    return Value & 0xFFFFu;
+  }
+
   case LTHL::fixup_lthl_calltarget:
     // Reserved, unattached to any concrete instruction yet -- see
     // LTHLFixupKinds.h. 32-bit absolute, no narrower than the value
@@ -93,20 +115,11 @@ public:
   MCFixupKindInfo getFixupKindInfo(MCFixupKind Kind) const override {
     // clang-format off
     const static MCFixupKindInfo Infos[LTHL::NumTargetFixupKinds] = {
-      // This table must stay in the same order as the enum in
-      // LTHLFixupKinds.h.
-      //
-      // name                     offset bits  flags
-      // Flags is 0 for all three -- this tree's MCFixupKindInfo has no
-      // FKF_IsPCRel-style constant to set (checked; MSP430AsmBackend.cpp's
-      // own PC-relative fixup_10_pcrel entry is also flags=0 in this
-      // tree), and PC-relative-ness is already fully carried by each
-      // MCFixup's own PCRel bit (see LTHLMCCodeEmitter.cpp's
-      // getBranchTargetOpValue: `MCFixup::create(..., /*PCRel=*/true)`),
-      // which is what applyFixup/getRelocType actually key off of.
-      {"fixup_lthl_pc16",         0,     16,    0},
-      {"fixup_lthl_imm24",        0,     24,    0},
-      {"fixup_lthl_calltarget",   0,     32,    0},
+      {"fixup_lthl_pc16",      0, 16, 0},
+      {"fixup_lthl_imm24",     0, 24, 0},
+      {"fixup_lthl_hi16",      0, 16, 0},
+      {"fixup_lthl_lo16",      0, 16, 0},
+      {"fixup_lthl_calltarget", 0, 32, 0},
     };
     // clang-format on
     static_assert(std::size(Infos) == LTHL::NumTargetFixupKinds,

@@ -13,6 +13,16 @@
 
 namespace llvm {
 
+  namespace LTHLII {
+
+    enum TOF {
+      MO_NO_FLAG = 0,
+      MO_HI16 = 1,
+      MO_LO16 = 2
+    };
+
+  } // namespace LTHLII
+  
 class LTHLTargetMachine;
 class FunctionPass;
 class PassRegistry;

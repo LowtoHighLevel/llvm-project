@@ -116,7 +116,16 @@ public:
   
   MachineBasicBlock *
   EmitInstrWithCustomInserter(MachineInstr &MI,
-                               MachineBasicBlock *BB) const override;
+                              MachineBasicBlock *BB) const override;
+  
+  ConstraintType getConstraintType(StringRef Constraint) const override;
+
+  std::pair<unsigned, const TargetRegisterClass *>
+  getRegForInlineAsmConstraint(
+                               const TargetRegisterInfo *TRI,
+                               StringRef Constraint,
+                               MVT VT
+                               ) const override;
 
 private:
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
@@ -184,6 +193,7 @@ private:
   SDValue LowerGlobalAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerExternalSymbol(SDValue Op, SelectionDAG &DAG) const;
 };
+
 
 } // namespace llvm
 

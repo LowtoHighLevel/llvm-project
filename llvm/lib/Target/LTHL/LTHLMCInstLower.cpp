@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "LTHLMCInstLower.h"
+#include "LTHL.h"
+#include "MCTargetDesc/LTHLMCExpr.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -26,19 +28,19 @@ LTHLMCInstLower::GetGlobalAddressSymbol(const MachineOperand &MO) const {
   // LTHL defines no MO_GlobalAddress target flags (LTHLII::MO_* doesn't
   // exist -- LD's immediate is a plain constant, see LTHLMCInstLower.h),
   // so the only legal value is the default of 0.
-  assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
+  //assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
   return Printer.getSymbol(MO.getGlobal());
 }
 
 MCSymbol *
 LTHLMCInstLower::GetExternalSymbolSymbol(const MachineOperand &MO) const {
-  assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
+  //assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
   return Printer.GetExternalSymbolSymbol(MO.getSymbolName());
 }
 
 MCSymbol *
 LTHLMCInstLower::GetBlockAddressSymbol(const MachineOperand &MO) const {
-  assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
+  //assert(MO.getTargetFlags() == 0 && "Unknown target flag on GV operand");
   return Printer.GetBlockAddressSymbol(MO.getBlockAddress());
 }
 
@@ -61,12 +63,57 @@ LTHLMCInstLower::GetConstantPoolIndexSymbol(const MachineOperand &MO) const {
   return Ctx.getOrCreateSymbol(Name);
 }
 
-MCOperand LTHLMCInstLower::LowerSymbolOperand(const MachineOperand &MO,
-                                               MCSymbol *Sym) const {
-  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, Ctx);
-  if (!MO.isJTI() && MO.getOffset())
+MCOperand LTHLMCInstLower::LowerSymbolOperand(
+                                              const MachineOperand &MO,
+                                              MCSymbol *Sym) const
+{
+  const MCExpr *Expr =
+    MCSymbolRefExpr::create(Sym, Ctx);
+
+  /*
+   * Preserve symbol addends.
+   */
+  if (!MO.isJTI() && MO.getOffset()) {
     Expr = MCBinaryExpr::createAdd(
-        Expr, MCConstantExpr::create(MO.getOffset(), Ctx), Ctx);
+                                   Expr,
+                                   MCConstantExpr::create(
+                                                          MO.getOffset(),
+                                                          Ctx
+                                                          ),
+                                   Ctx
+                                   );
+  }
+
+  /*
+   * Apply LTHL relocation modifiers.
+   */
+  switch (MO.getTargetFlags()) {
+
+  case LTHLII::MO_NO_FLAG:
+    break;
+
+  case LTHLII::MO_HI16:
+    Expr = LTHLMCExpr::create(
+                              LTHLMCExpr::VK_LTHL_HI,
+                              Expr,
+                              Ctx
+                              );
+    break;
+
+  case LTHLII::MO_LO16:
+    Expr = LTHLMCExpr::create(
+                              LTHLMCExpr::VK_LTHL_LO,
+                              Expr,
+                              Ctx
+                              );
+    break;
+
+  default:
+    report_fatal_error(
+                       "LTHL: unknown symbol target flag"
+                       );
+  }
+
   return MCOperand::createExpr(Expr);
 }
 

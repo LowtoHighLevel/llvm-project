@@ -27,3 +27,8 @@ def RetCC_LTHL : CallingConv<[
 // Callee-saved registers
 
 def CSR : CalleeSavedRegs<(add R8, R9, R10, R11, R12, R13, R14, R26)>;
+
+def CC_LTHL_VarArg : CallingConv<[
+  CCIfType<[i1, i8, i16], CCPromoteToType<i32>>,
+  CCIfType<[i32], CCAssignToStack<4, 4>>
+]>;

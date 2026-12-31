@@ -6,10 +6,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+#include <cstdint>
+#include <initializer_list>
 
 #include "MCTargetDesc/LTHLMCTargetDesc.h"
+#include "MCTargetDesc/LTHLMCExpr.h"
 #include "TargetInfo/LTHLTargetInfo.h"
-
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -58,6 +60,12 @@ class LTHLAsmParser : public MCTargetAsmParser {
   // "shl/srl/sra $rd, $rs1, $amt" pseudo-mnemonic expansion
   bool expandShift(OperandVector &Operands, SMLoc IDLoc, MCStreamer &Out,
                     LTHLShiftKind Kind);
+
+  bool expandLA(
+                OperandVector &Operands,
+                SMLoc IDLoc,
+                MCStreamer &Out
+                );
 
   MCAsmParser &getParser() const { return Parser; }
   AsmLexer &getLexer() const { return Parser.getLexer(); }
@@ -249,6 +257,57 @@ bool LTHLAsmParser::parseOperand(OperandVector &Operands) {
     }
   }
 
+  // Parse %hi(symbol) and %lo(symbol).
+  if (getLexer().is(AsmToken::Percent)) {
+    SMLoc StartLoc = getLexer().getLoc();
+
+    getParser().Lex(); // Consume %
+
+    if (!getLexer().is(AsmToken::Identifier))
+      return Error(StartLoc, "expected hi or lo after '%'");
+
+    StringRef Modifier = getLexer().getTok().getString();
+
+    LTHLMCExpr::VariantKind Kind;
+
+    if (Modifier == "hi") {
+      Kind = LTHLMCExpr::VK_LTHL_HI;
+    } else if (Modifier == "lo") {
+      Kind = LTHLMCExpr::VK_LTHL_LO;
+    } else {
+      return Error(StartLoc, "unknown LTHL relocation modifier");
+    }
+
+    getParser().Lex(); // Consume hi/lo
+
+    if (!getLexer().is(AsmToken::LParen))
+      return Error(StartLoc, "expected '('");
+
+    getParser().Lex(); // Consume (
+
+    const MCExpr *Expr = nullptr;
+
+    if (getParser().parseExpression(Expr))
+      return true;
+
+    if (!getLexer().is(AsmToken::RParen))
+      return Error(StartLoc, "expected ')'");
+
+    getParser().Lex(); // Consume )
+
+    const MCExpr *Modified =
+      LTHLMCExpr::create(Kind, Expr, getContext());
+
+    Operands.push_back(
+                       LTHLOperand::CreateImm(
+                                              Modified,
+                                              StartLoc,
+                                              getLexer().getLoc()
+                                              )
+                       );
+
+    return false;
+  }
   // Otherwise: a numeric literal or a symbol reference (both immediates
   // and branch targets go through this same path -- see the file
   // comment on why there's no separate memory/PC-relative syntax).
@@ -295,40 +354,346 @@ bool LTHLAsmParser::parseInstruction(ParseInstructionInfo &Info,
 // r29, and FLAGS (ADDPC's ADD-family side effect). r28 joins r29/r30 as
 // a register hand-written code using `call` needs to treat as
 // reserved/clobbered, not general-purpose.
-bool LTHLAsmParser::expandCall(OperandVector &Operands, SMLoc IDLoc,
-                                MCStreamer &Out) {
+bool LTHLAsmParser::expandCall(
+                               OperandVector &Operands,
+                               SMLoc IDLoc,
+                               MCStreamer &Out)
+{
   if (Operands.size() != 2)
-    return Error(IDLoc,
-                 "call requires exactly one operand: the address to call");
+    return Error(
+                 IDLoc,
+                 "call requires exactly one operand: the address to call"
+                 );
 
-  auto &AddrOp = static_cast<LTHLOperand &>(*Operands[1]);
+  auto &AddrOp =
+    static_cast<LTHLOperand &>(*Operands[1]);
+
   if (!AddrOp.isImm())
-    return Error(AddrOp.getStartLoc(), "call's operand must be an address");
-  if (!AddrOp.isSImm24())
-    return Error(AddrOp.getStartLoc(),
-                 "address must fit in a signed 24-bit integer");
+    return Error(
+                 AddrOp.getStartLoc(),
+                 "call's operand must be an address"
+                 );
 
-  auto emit = [&](unsigned Opc, std::initializer_list<MCOperand> Ops) {
+  /*
+   * Extract the parsed operand.
+   *
+   * It can be either:
+   *   - A numeric immediate
+   *   - A symbolic MCExpr
+   */
+  MCInst AddrInst;
+  AddrOp.addImmOperands(AddrInst, 1);
+
+  const MCOperand &Addr = AddrInst.getOperand(0);
+
+  /*
+   * Helper for emitting concrete instructions.
+   */
+  auto emit = [&](unsigned Opc,
+                  std::initializer_list<MCOperand> Ops) {
     MCInst MI;
     MI.setOpcode(Opc);
+    
     for (const MCOperand &Op : Ops)
       MI.addOperand(Op);
+    
     MI.setLoc(IDLoc);
     Out.emitInstruction(MI, *STI);
   };
+  
+  /*
+   * Materialize the full 32-bit target address
+   * into R28.
+   *
+   * R29 is used as scratch.
+   */
+  if (Addr.isImm()) {
 
-  { // ld r28, $addr -- AddrOp renders const-vs-symbol itself
-    MCInst MI;
-    MI.setOpcode(LTHL::LD);
-    MI.addOperand(MCOperand::createReg(LTHL::R28));
-    AddrOp.addImmOperands(MI, 1);
-    MI.setLoc(IDLoc);
-    Out.emitInstruction(MI, *STI);
+    /*
+     * Numeric address.
+     */
+    uint32_t Value =
+      static_cast<uint32_t>(Addr.getImm());
+
+    uint32_t Hi =
+      (Value >> 16) & 0xFFFFu;
+
+    uint32_t Lo =
+      Value & 0xFFFFu;
+
+    emit(LTHL::LD, {
+        MCOperand::createReg(LTHL::R28),
+        MCOperand::createImm(Hi)
+      });
+
+    /*
+     * Shift the upper half left by 16 bits.
+     */
+    for (unsigned I = 0; I < 16; ++I) {
+      emit(LTHL::ADD, {
+          MCOperand::createReg(LTHL::R28),
+          MCOperand::createReg(LTHL::R28),
+          MCOperand::createReg(LTHL::R28)
+        });
+    }
+
+    emit(LTHL::LD, {
+        MCOperand::createReg(LTHL::R29),
+        MCOperand::createImm(Lo)
+      });
+
+  } else if (Addr.isExpr()) {
+
+    /*
+     * Symbolic address.
+     *
+     * Preserve the expression until linking.
+     */
+    const MCExpr *Expr = Addr.getExpr();
+
+    const MCExpr *HiExpr =
+      LTHLMCExpr::create(
+                         LTHLMCExpr::VK_LTHL_HI,
+                         Expr,
+                         getContext()
+                         );
+
+    const MCExpr *LoExpr =
+      LTHLMCExpr::create(
+                         LTHLMCExpr::VK_LTHL_LO,
+                         Expr,
+                         getContext()
+                         );
+
+    emit(LTHL::LD, {
+        MCOperand::createReg(LTHL::R28),
+        MCOperand::createExpr(HiExpr)
+      });
+
+    /*
+     * Shift upper half left by 16 bits.
+     */
+    for (unsigned I = 0; I < 16; ++I) {
+      emit(LTHL::ADD, {
+          MCOperand::createReg(LTHL::R28),
+          MCOperand::createReg(LTHL::R28),
+          MCOperand::createReg(LTHL::R28)
+        });
+    }
+
+    emit(LTHL::LD, {
+        MCOperand::createReg(LTHL::R29),
+        MCOperand::createExpr(LoExpr)
+      });
+
+  } else {
+    return Error(
+                 AddrOp.getStartLoc(),
+                 "unsupported call address operand"
+                 );
   }
-  emit(LTHL::LD, {MCOperand::createReg(LTHL::R29), MCOperand::createImm(8)});
-  emit(LTHL::ADDPC,
-       {MCOperand::createReg(LTHL::R26), MCOperand::createReg(LTHL::R29)});
-  emit(LTHL::JR, {MCOperand::createReg(LTHL::R28)});
+
+  /*
+   * Combine upper and lower halves.
+   *
+   * R28 now contains the full target address.
+   */
+  emit(LTHL::OR, {
+      MCOperand::createReg(LTHL::R28),
+      MCOperand::createReg(LTHL::R28),
+      MCOperand::createReg(LTHL::R29)
+    });
+
+  /*
+   * Generate the return address.
+   *
+   * ADDPC reads the address of its own
+   * instruction.
+   *
+   * The return point is exactly 8 bytes
+   * after ADDPC.
+   */
+  emit(LTHL::LD, {
+      MCOperand::createReg(LTHL::R29),
+      MCOperand::createImm(8)
+    });
+
+  emit(LTHL::ADDPC, {
+      MCOperand::createReg(LTHL::R26),
+      MCOperand::createReg(LTHL::R29)
+    });
+
+  /*
+   * Jump to the target.
+   */
+  emit(LTHL::JR, {
+      MCOperand::createReg(LTHL::R28)
+    });
+
+  return false;
+}
+
+
+// Expand:
+//
+//   la rd, symbol
+//
+// Into:
+//
+//   ld rd, %hi(symbol)
+//   add rd, rd, rd     (16 times)
+//   ld r29, %lo(symbol)
+//   or rd, rd, r29
+//
+// Uses r29 as scratch, matching LA_PSEUDO's
+// post-register-allocation expansion.
+bool LTHLAsmParser::expandLA(
+    OperandVector &Operands,
+    SMLoc IDLoc,
+    MCStreamer &Out
+) {
+  if (Operands.size() != 3)
+    return Error(
+        IDLoc,
+        "la requires exactly two operands: destination and address"
+    );
+
+  auto &RdOp =
+      static_cast<LTHLOperand &>(*Operands[1]);
+
+  auto &AddrOp =
+      static_cast<LTHLOperand &>(*Operands[2]);
+
+  if (!RdOp.isReg())
+    return Error(
+        RdOp.getStartLoc(),
+        "expected destination register"
+    );
+
+  if (!AddrOp.isImm())
+    return Error(
+        AddrOp.getStartLoc(),
+        "expected address expression"
+    );
+
+  MCRegister Rd = RdOp.getReg();
+
+  if (Rd == LTHL::R29)
+    return Error(
+        RdOp.getStartLoc(),
+        "la destination cannot be r29"
+    );
+
+  const MCExpr *Expr = AddrOp.getImmExpr();
+
+  MCContext &Ctx = getParser().getContext();
+
+  auto emit = [&](unsigned Opc,
+                  std::initializer_list<MCOperand> Ops) {
+    MCInst Inst;
+    Inst.setOpcode(Opc);
+    
+    for (const MCOperand &Op : Ops)
+      Inst.addOperand(Op);
+
+    Inst.setLoc(IDLoc);
+    Out.emitInstruction(Inst, *STI);
+  };
+
+  /*
+   * Constant address: split directly.
+   *
+   * Symbolic address: generate relocations.
+   */
+  int64_t Value;
+
+  if (Expr->evaluateAsAbsolute(Value)) {
+    uint32_t Address = static_cast<uint32_t>(Value);
+
+    emit(
+        LTHL::LD,
+        {
+            MCOperand::createReg(Rd),
+            MCOperand::createImm(
+                (Address >> 16) & 0xffffu
+            )
+        }
+    );
+
+    for (unsigned I = 0; I < 16; ++I) {
+      emit(
+          LTHL::ADD,
+          {
+              MCOperand::createReg(Rd),
+              MCOperand::createReg(Rd),
+              MCOperand::createReg(Rd)
+          }
+      );
+    }
+
+    emit(
+        LTHL::LD,
+        {
+            MCOperand::createReg(LTHL::R29),
+            MCOperand::createImm(Address & 0xffffu)
+        }
+    );
+
+  } else {
+    const MCExpr *HiExpr =
+        LTHLMCExpr::create(
+            LTHLMCExpr::VK_LTHL_HI,
+            Expr,
+            Ctx
+        );
+
+    const MCExpr *LoExpr =
+        LTHLMCExpr::create(
+            LTHLMCExpr::VK_LTHL_LO,
+            Expr,
+            Ctx
+        );
+
+    emit(
+        LTHL::LD,
+        {
+            MCOperand::createReg(Rd),
+            MCOperand::createExpr(HiExpr)
+        }
+    );
+
+    for (unsigned I = 0; I < 16; ++I) {
+      emit(
+          LTHL::ADD,
+          {
+              MCOperand::createReg(Rd),
+              MCOperand::createReg(Rd),
+              MCOperand::createReg(Rd)
+          }
+      );
+    }
+
+    emit(
+        LTHL::LD,
+        {
+            MCOperand::createReg(LTHL::R29),
+            MCOperand::createExpr(LoExpr)
+        }
+    );
+  }
+
+  /*
+   * Combine high and low halves.
+   */
+  emit(
+      LTHL::OR,
+      {
+          MCOperand::createReg(Rd),
+          MCOperand::createReg(Rd),
+          MCOperand::createReg(LTHL::R29)
+      }
+  );
+
   return false;
 }
 
@@ -336,10 +701,10 @@ bool LTHLAsmParser::expandCall(OperandVector &Operands, SMLoc IDLoc,
 // real LTHLInstrInfo.td instructions; LTHL's ALU has no shift
 // instruction at all
 bool LTHLAsmParser::expandShift(OperandVector &Operands, SMLoc IDLoc,
-                                 MCStreamer &Out, LTHLShiftKind Kind) {
+                                MCStreamer &Out, LTHLShiftKind Kind) {
   if (Operands.size() != 4)
     return Error(IDLoc, "shift requires exactly three operands: "
-                         "destination, source, and amount");
+                 "destination, source, and amount");
 
   auto &RdOp = static_cast<LTHLOperand &>(*Operands[1]);
   auto &RsOp = static_cast<LTHLOperand &>(*Operands[2]);
@@ -486,8 +851,10 @@ bool LTHLAsmParser::matchAndEmitInstruction(SMLoc Loc, unsigned &Opcode,
   // real LTHLInstrInfo.td instructions -- see expandCall's/expandShift's
   // comments.
   StringRef Mnemonic = static_cast<LTHLOperand &>(*Operands[0]).getToken();
-  if (Mnemonic == "call")
+  if (Mnemonic == "call")\
     return expandCall(Operands, Loc, Out);
+  if (Mnemonic == "la")
+    return expandLA(Operands, Loc, Out);
   if (Mnemonic == "shl")
     return expandShift(Operands, Loc, Out, LTHLShiftKind::SHL);
   if (Mnemonic == "srl")

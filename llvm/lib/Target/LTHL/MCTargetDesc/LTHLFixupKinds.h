@@ -34,30 +34,16 @@ enum Fixups {
   // confirmed against real hardware/an assembler-behavior spec for this
   // specific field -- flagged here for Cory to verify.
   fixup_lthl_pc16 = FirstTargetFixupKind,
-
-  // A 24-bit absolute fixup for LD's `imm` operand (simm24) when it
-  // carries a symbol expression (e.g. `ld r5, some_label`) rather than
-  // a compile-time constant. This is the gap LTHLAsmParser.cpp's
-  // isSImm24()/SImm24AsmOperand comments flag ("there's no relocation
-  // support yet to range-check it against") and LTHLInstrInfo.td's
-  // simm24 comment calls out (LD's DAG-level Pattern has no width
-  // check either) -- this fixup is the missing piece that lets that
-  // case round-trip through the emitter instead of silently reaching
-  // getMachineOpValue with no way to represent it. No range check is
-  // applied at fixup-application time; same as the parser, that's
-  // deferred until AsmBackend exists.
   fixup_lthl_imm24,
 
-  // A 32-bit absolute fixup for the `calltarget` operand class defined
-  // in LTHLInstrInfo.td. Currently UNUSED -- no concrete instruction
-  // in LTHLInstrInfo.td actually has an operand of type `calltarget`
-  // today (CALLJ takes a real GPR:$target register operand instead,
-  // per LTHLInstrInfo.td's CALL_PSEUDO/CALLJ comments: only
-  // register-held function pointers are lowered right now, and
-  // LTHLISelLowering's LowerCall report_fatal_errors on GlobalAddress/
-  // ExternalSymbol call targets -- see the backend notes' "Known open
-  // issues" list). Reserved for whenever that gap is closed and a
-  // relocatable call-target operand is wired up to a real instruction.
+  // Upper 16 bits of a 32-bit absolute address.
+  // Used by LA_PSEUDO.
+  fixup_lthl_hi16,
+
+  // Lower 16 bits of a 32-bit absolute address.
+  // Used by LA_PSEUDO.
+  fixup_lthl_lo16,
+
   fixup_lthl_calltarget,
 
   // Marker

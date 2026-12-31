@@ -349,14 +349,37 @@ def LD : FormI<0x1, (outs GPR:$rd), (ins simm24:$imm),
                   "ld $rd, $imm",
                   [(set GPR:$rd, imm:$imm)]>;
 
+
+// Load a full 32-bit address.
+//
+// Expanded after register allocation.
+//
+// la rd, symbol
+//
+// Uses existing LTHLv2 instructions.
+// No new hardware instruction required.
+def LA_PSEUDO : LTHLPseudo<
+    (outs GPR:$rd),
+    (ins i32imm:$addr),
+    "# LA_PSEUDO $rd, $addr",
+    []
+>;
+
 // Materialize a global/external symbol's address via LD -- see
 // LTHLWrapper's comment above. simm24 only needs to accept these as an
 // *output*-pattern operand here (i.e. for codegen selection); the
 // ParserMatchClass/DecoderMethod on simm24 itself are unaffected, since
 // those only govern hand-written asm and disassembly, not DAG pattern
 // matching.
-def : Pat<(LTHLWrapper tglobaladdr:$dst), (LD tglobaladdr:$dst)>;
-def : Pat<(LTHLWrapper texternalsym:$dst), (LD texternalsym:$dst)>;
+def : Pat<
+    (LTHLWrapper tglobaladdr:$dst),
+    (LA_PSEUDO tglobaladdr:$dst)
+>;
+
+def : Pat<
+    (LTHLWrapper texternalsym:$dst),
+    (LA_PSEUDO texternalsym:$dst)
+>;
 
 // Memory read: loads the word at the address held in $addr into $data.
 // opc=0x2 is unused so far (FormR: ADD/AND/OR/XOR/ROR/ROL all use 0x0;
@@ -657,6 +680,7 @@ def TLBFLUSH : FormEXT1<
     let Inst{23-0} = 0;
 }
 
+
 // RET_PSEUDO: selected from LTHLretglue in place of RET directly. This
 // indirection exists for the same reason CALL_PSEUDO stays a pseudo
 // until expandPostRAPseudo (see that def's comment) -- but for the
@@ -857,13 +881,16 @@ def SDT_LTHLBrcc
                             SDTCisVT<2, i32>, SDTCisVT<3, OtherVT>]>;
 def LTHLbrcc : SDNode<"LTHLISD::BR_CC", SDT_LTHLBrcc, [SDNPHasChain]>;
 
-let isBranch = 1, isTerminator = 1, usesCustomInserter = 1 in
-def BR_CC_PSEUDO : LTHLPseudo<(outs),
-                               (ins GPR:$lhs, GPR:$rhs, i32imm:$cc,
-                                brtarget:$dest),
-                               "# BR_CC_PSEUDO $lhs, $rhs, $cc, $dest",
-                               [(LTHLbrcc GPR:$lhs, GPR:$rhs, timm:$cc,
-                                 bb:$dest)]>;
+let isBranch = 1,
+    isTerminator = 1,
+    isPseudo = 1,
+    hasPostISelHook = 0 in
+def BR_CC_PSEUDO : LTHLPseudo<
+    (outs),
+    (ins GPR:$lhs, GPR:$rhs, i32imm:$cc, brtarget:$dest),
+    "# BR_CC_PSEUDO $lhs, $rhs, $cc, $dest",
+    [(LTHLbrcc GPR:$lhs, GPR:$rhs, timm:$cc, bb:$dest)]
+>;
 
 // Standalone SETCC: materializes a boolean (0/1) comparison result into
 // a GPR, rather than branching on it -- the case BR_CC_PSEUDO doesn't

@@ -15,6 +15,8 @@ ELF_RELOC(R_LTHL_PC16,   1) // 16-bit signed PC-relative. FormJRL's
                             // SHORT-REL (J/JZ/JC/JV/JN's branch target).
 ELF_RELOC(R_LTHL_ABS24,  2) // 24-bit absolute. FormI's imm (LD's simm24
                             // when it's a symbol expression).
-ELF_RELOC(R_LTHL_ABS32,  3) // 32-bit absolute. Reserved for `calltarget`
+ELF_RELOC(R_LTHL_HI16,   3)
+ELF_RELOC(R_LTHL_LO16,   4)
+ELF_RELOC(R_LTHL_ABS32,  5) // 32-bit absolute. Reserved for `calltarget`
                             // -- not attached to any concrete instruction
                             // yet (see LTHLFixupKinds.h).

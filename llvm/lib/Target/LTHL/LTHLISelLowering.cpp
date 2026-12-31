@@ -71,6 +71,8 @@ LTHLTargetLowering::LTHLTargetLowering(const TargetMachine &TM,
 
   setOperationAction(ISD::BR_CC, MVT::i32, Custom);
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
+  setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  setOperationAction(ISD::BRIND, MVT::Other, Expand);
 
   // LTHL has no PC-relative or GOT-style addressing mode -- a symbol's
   // address has to be materialized via LD (simm24, resolved through
@@ -100,7 +102,12 @@ LTHLTargetLowering::LTHLTargetLowering(const TargetMachine &TM,
   
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i32, Expand);
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
-  
+
+  setOperationAction(
+                     ISD::ATOMIC_FENCE,
+                     MVT::Other,
+                     Custom
+                     );
   setMinFunctionAlignment(Align(4));
   setPrefFunctionAlignment(Align(4));
 }
@@ -149,6 +156,16 @@ SDValue LTHLTargetLowering::LowerOperation(SDValue Op,
     return LowerGlobalAddress(Op, DAG);
   case ISD::ExternalSymbol:
     return LowerExternalSymbol(Op, DAG);
+  case ISD::ATOMIC_FENCE:
+    /*
+     * LTHLv2 single-core memory model:
+     *
+     * No hardware fence instruction required.
+     *
+     * Preserve the SelectionDAG chain ordering,
+     * but emit no machine instruction.
+     */
+    return Op.getOperand(0);
   default:
     llvm_unreachable("Don't know how to custom lower this operation");
   }
@@ -367,9 +384,7 @@ SDValue LTHLTargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
-  if (IsVarArg)
-    report_fatal_error("LTHL varargs functions are not supported yet");
-
+  
   MachineFunction &MF = DAG.getMachineFunction();
   MachineFrameInfo &MFI = MF.getFrameInfo();
   MachineRegisterInfo &RegInfo = MF.getRegInfo();
@@ -380,8 +395,10 @@ SDValue LTHLTargetLowering::LowerFormalArguments(
 
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
-  CCInfo.AnalyzeFormalArguments(Ins, CC_LTHL);
-
+  if (IsVarArg)
+    CCInfo.AnalyzeFormalArguments(Ins, CC_LTHL_VarArg);
+  else
+    CCInfo.AnalyzeFormalArguments(Ins, CC_LTHL);
   for (const CCValAssign &VA : ArgLocs) {
     if (VA.isRegLoc()) {
       // Argument arrives in a physical register -- copy it into a fresh
@@ -420,9 +437,7 @@ SDValue LTHLTargetLowering::LowerReturn(
     const SmallVectorImpl<ISD::OutputArg> &Outs,
     const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
     SelectionDAG &DAG) const {
-  if (IsVarArg)
-    report_fatal_error("LTHL varargs functions are not supported yet");
-
+  
   SmallVector<CCValAssign, 16> RVLocs;
   CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
                  *DAG.getContext());
@@ -464,8 +479,6 @@ SDValue LTHLTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   // own return address -- nothing here attempts tail-call optimization.
   CLI.IsTailCall = false;
 
-  if (IsVarArg)
-    report_fatal_error("LTHL varargs calls are not supported yet");
 
   // Direct calls to a global function or external symbol: materialize
   // the symbol's address via LTHLISD::WRAPPER (selected onto LD by the
@@ -497,7 +510,10 @@ SDValue LTHLTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
-  CCInfo.AnalyzeCallOperands(Outs, CC_LTHL);
+  if (IsVarArg)
+    CCInfo.AnalyzeCallOperands(Outs, CC_LTHL_VarArg);
+else
+    CCInfo.AnalyzeCallOperands(Outs, CC_LTHL);
 
   unsigned NumBytes = CCInfo.getStackSize();
   Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, DL);
@@ -655,8 +671,6 @@ LTHLTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   switch (MI.getOpcode()) {
   case LTHL::ADDI:
     return emitADDI(MI, BB);
-  case LTHL::BR_CC_PSEUDO:
-    return emitBR_CC(MI, BB);
   case LTHL::SETCC_PSEUDO:
     return emitSETCC(MI, BB);
   case LTHL::SELECT_CC_PSEUDO:
@@ -835,72 +849,165 @@ LTHLTargetLowering::emitBR_CC(MachineInstr &MI, MachineBasicBlock *BB) const {
 }
 
 MachineBasicBlock *
-LTHLTargetLowering::emitSETCC(MachineInstr &MI, MachineBasicBlock *BB) const {
+LTHLTargetLowering::emitSETCC(
+    MachineInstr &MI,
+    MachineBasicBlock *BB
+) const {
   MachineFunction *MF = BB->getParent();
   MachineRegisterInfo &MRI = MF->getRegInfo();
-  const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
+  const TargetInstrInfo &TII =
+      *MF->getSubtarget().getInstrInfo();
+
   DebugLoc DL = MI.getDebugLoc();
 
   Register Dst = MI.getOperand(0).getReg();
   Register LHS = MI.getOperand(1).getReg();
   Register RHS = MI.getOperand(2).getReg();
-  auto CC = static_cast<ISD::CondCode>(MI.getOperand(3).getImm());
+
+  auto CC = static_cast<ISD::CondCode>(
+      MI.getOperand(3).getImm()
+  );
 
   const BasicBlock *LLVM_BB = BB->getBasicBlock();
-  MachineFunction::iterator InsertPt = ++BB->getIterator();
 
-  MachineBasicBlock *TrueBB = MF->CreateMachineBasicBlock(LLVM_BB);
-  MachineBasicBlock *FalseBB = MF->CreateMachineBasicBlock(LLVM_BB);
-  MachineBasicBlock *ContBB = MF->CreateMachineBasicBlock(LLVM_BB);
+  MachineFunction::iterator InsertPt =
+      std::next(BB->getIterator());
+
+  MachineBasicBlock *TrueBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
+  MachineBasicBlock *FalseBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
+  MachineBasicBlock *ContBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
   MF->insert(InsertPt, TrueBB);
   MF->insert(InsertPt, FalseBB);
   MF->insert(InsertPt, ContBB);
 
-  // Move everything after the pseudo, plus BB's existing CFG edges and
-  // any PHIs depending on them, into ContBB.
-  ContBB->splice(ContBB->begin(), BB,
-                  std::next(MachineBasicBlock::iterator(MI)), BB->end());
+  /*
+   * Move instructions following SETCC_PSEUDO
+   * into the continuation block.
+   */
+  ContBB->splice(
+      ContBB->begin(),
+      BB,
+      std::next(MachineBasicBlock::iterator(MI)),
+      BB->end()
+  );
+
+  /*
+   * Transfer original successors and update PHIs.
+   */
   ContBB->transferSuccessorsAndUpdatePHIs(BB);
 
+  /*
+   * Establish CFG edges.
+   *
+   * BR_CC_PSEUDO expansion expects both
+   * a true and false successor.
+   */
   BB->addSuccessor(TrueBB);
   BB->addSuccessor(FalseBB);
+
   TrueBB->addSuccessor(ContBB);
   FalseBB->addSuccessor(ContBB);
 
-  // SUB sets FLAGS; only its side effect matters here, same as
-  // emitBR_CC.
-  Register Scratch = MRI.createVirtualRegister(&LTHL::GPRRegClass);
-  BuildMI(*BB, MI, DL, TII.get(LTHL::SUB), Scratch).addReg(LHS).addReg(RHS);
+  /*
+   * Emit BR_CC_PSEUDO instead of SUB + branches.
+   *
+   * This must survive until post-register-allocation
+   * expansion, where the comparison and branches
+   * are emitted together.
+   */
+  BuildMI(
+      *BB,
+      MI,
+      DL,
+      TII.get(LTHL::BR_CC_PSEUDO)
+  )
+      .addReg(LHS)
+      .addReg(RHS)
+      .addImm(static_cast<int64_t>(CC))
+      .addMBB(TrueBB);
 
-  // Reuse the exact same CondCode -> jr*/j* sequence BR_CC_PSEUDO uses,
-  // just aimed at TrueBB/FalseBB instead of a branch target/fallthrough.
-  emitCondBranch(BB, MI, CC, TrueBB, FalseBB);
+  /*
+   * True path: result = 1.
+   */
+  Register TrueVal =
+      MRI.createVirtualRegister(&LTHL::GPRRegClass);
 
-  // TrueBB/FalseBB: materialize the boolean result in a fresh vreg each,
-  // then rejoin -- real jumps to ContBB, not relying on fallthrough,
-  // same discipline as emitCondBranch's own branches.
-  Register TrueVal = MRI.createVirtualRegister(&LTHL::GPRRegClass);
-  BuildMI(*TrueBB, TrueBB->end(), DL, TII.get(LTHL::LD), TrueVal).addImm(1);
-  BuildMI(*TrueBB, TrueBB->end(), DL, TII.get(LTHL::J)).addMBB(ContBB);
+  BuildMI(
+      *TrueBB,
+      TrueBB->end(),
+      DL,
+      TII.get(LTHL::LD),
+      TrueVal
+  ).addImm(1);
 
-  Register FalseVal = MRI.createVirtualRegister(&LTHL::GPRRegClass);
-  BuildMI(*FalseBB, FalseBB->end(), DL, TII.get(LTHL::LD), FalseVal).addImm(0);
-  BuildMI(*FalseBB, FalseBB->end(), DL, TII.get(LTHL::J)).addMBB(ContBB);
+  BuildMI(
+      *TrueBB,
+      TrueBB->end(),
+      DL,
+      TII.get(LTHL::J)
+  ).addMBB(ContBB);
 
-  BuildMI(*ContBB, ContBB->begin(), DL, TII.get(TargetOpcode::PHI), Dst)
-      .addReg(TrueVal).addMBB(TrueBB)
-      .addReg(FalseVal).addMBB(FalseBB);
+  /*
+   * False path: result = 0.
+   */
+  Register FalseVal =
+      MRI.createVirtualRegister(&LTHL::GPRRegClass);
 
+  BuildMI(
+      *FalseBB,
+      FalseBB->end(),
+      DL,
+      TII.get(LTHL::LD),
+      FalseVal
+  ).addImm(0);
+
+  BuildMI(
+      *FalseBB,
+      FalseBB->end(),
+      DL,
+      TII.get(LTHL::J)
+  ).addMBB(ContBB);
+
+  /*
+   * Merge the boolean values.
+   */
+  BuildMI(
+      *ContBB,
+      ContBB->begin(),
+      DL,
+      TII.get(TargetOpcode::PHI),
+      Dst
+  )
+      .addReg(TrueVal)
+      .addMBB(TrueBB)
+      .addReg(FalseVal)
+      .addMBB(FalseBB);
+
+  /*
+   * Remove the original SETCC_PSEUDO.
+   */
   MI.eraseFromParent();
+
   return ContBB;
 }
 
 MachineBasicBlock *
-LTHLTargetLowering::emitSELECT_CC(MachineInstr &MI,
-                                   MachineBasicBlock *BB) const {
+LTHLTargetLowering::emitSELECT_CC(
+    MachineInstr &MI,
+    MachineBasicBlock *BB
+) const {
   MachineFunction *MF = BB->getParent();
   MachineRegisterInfo &MRI = MF->getRegInfo();
-  const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
+
+  const TargetInstrInfo &TII =
+      *MF->getSubtarget().getInstrInfo();
+
   DebugLoc DL = MI.getDebugLoc();
 
   Register Dst = MI.getOperand(0).getReg();
@@ -908,50 +1015,121 @@ LTHLTargetLowering::emitSELECT_CC(MachineInstr &MI,
   Register RHS = MI.getOperand(2).getReg();
   Register TVal = MI.getOperand(3).getReg();
   Register FVal = MI.getOperand(4).getReg();
-  auto CC = static_cast<ISD::CondCode>(MI.getOperand(5).getImm());
+
+  auto CC = static_cast<ISD::CondCode>(
+      MI.getOperand(5).getImm()
+  );
 
   const BasicBlock *LLVM_BB = BB->getBasicBlock();
-  MachineFunction::iterator InsertPt = ++BB->getIterator();
 
-  MachineBasicBlock *TrueBB = MF->CreateMachineBasicBlock(LLVM_BB);
-  MachineBasicBlock *FalseBB = MF->CreateMachineBasicBlock(LLVM_BB);
-  MachineBasicBlock *ContBB = MF->CreateMachineBasicBlock(LLVM_BB);
+  MachineFunction::iterator InsertPt =
+      std::next(BB->getIterator());
+
+  MachineBasicBlock *TrueBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
+  MachineBasicBlock *FalseBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
+  MachineBasicBlock *ContBB =
+      MF->CreateMachineBasicBlock(LLVM_BB);
+
   MF->insert(InsertPt, TrueBB);
   MF->insert(InsertPt, FalseBB);
   MF->insert(InsertPt, ContBB);
 
-  // Move everything after the pseudo, plus BB's existing CFG edges and
-  // any PHIs depending on them, into ContBB -- same splice idiom
-  // emitSETCC uses.
-  ContBB->splice(ContBB->begin(), BB,
-                  std::next(MachineBasicBlock::iterator(MI)), BB->end());
+  /*
+   * Move all instructions following SELECT_CC_PSEUDO
+   * into the continuation block.
+   */
+  ContBB->splice(
+      ContBB->begin(),
+      BB,
+      std::next(MachineBasicBlock::iterator(MI)),
+      BB->end()
+  );
+
+  /*
+   * Preserve the original CFG successors
+   * and update their PHI operands.
+   */
   ContBB->transferSuccessorsAndUpdatePHIs(BB);
 
+  /*
+   * Establish the new control-flow edges.
+   */
   BB->addSuccessor(TrueBB);
   BB->addSuccessor(FalseBB);
+
   TrueBB->addSuccessor(ContBB);
   FalseBB->addSuccessor(ContBB);
 
-  // SUB sets FLAGS; only its side effect matters here, same as
-  // emitBR_CC/emitSETCC.
-  Register Scratch = MRI.createVirtualRegister(&LTHL::GPRRegClass);
-  BuildMI(*BB, MI, DL, TII.get(LTHL::SUB), Scratch).addReg(LHS).addReg(RHS);
+  /*
+   * IMPORTANT:
+   *
+   * Do not emit SUB + conditional branches here.
+   *
+   * Those instructions would exist before register
+   * allocation, allowing COPY/spill instructions
+   * to clobber FLAGS between SUB and JC/JZ/etc.
+   *
+   * Instead, preserve the comparison as a pseudo
+   * until post-register-allocation expansion.
+   */
+  BuildMI(
+      *BB,
+      MI,
+      DL,
+      TII.get(LTHL::BR_CC_PSEUDO)
+  )
+      .addReg(LHS)
+      .addReg(RHS)
+      .addImm(static_cast<int64_t>(CC))
+      .addMBB(TrueBB);
 
-  // Reuse the exact same CondCode -> jr*/j* sequence BR_CC_PSEUDO/
-  // SETCC_PSEUDO use, aimed at TrueBB/FalseBB.
-  emitCondBranch(BB, MI, CC, TrueBB, FalseBB);
+  /*
+   * Both selected values already exist.
+   *
+   * The true and false blocks simply transfer
+   * control to the continuation block.
+   */
+  BuildMI(
+      *TrueBB,
+      TrueBB->end(),
+      DL,
+      TII.get(LTHL::J)
+  ).addMBB(ContBB);
 
-  // TrueBB/FalseBB: nothing to compute -- $tval/$fval already exist as
-  // GPRs -- just a real jump to ContBB, same discipline as
-  // emitCondBranch's own branches (no reliance on fallthrough).
-  BuildMI(*TrueBB, TrueBB->end(), DL, TII.get(LTHL::J)).addMBB(ContBB);
-  BuildMI(*FalseBB, FalseBB->end(), DL, TII.get(LTHL::J)).addMBB(ContBB);
+  BuildMI(
+      *FalseBB,
+      FalseBB->end(),
+      DL,
+      TII.get(LTHL::J)
+  ).addMBB(ContBB);
 
-  BuildMI(*ContBB, ContBB->begin(), DL, TII.get(TargetOpcode::PHI), Dst)
-      .addReg(TVal).addMBB(TrueBB)
-      .addReg(FVal).addMBB(FalseBB);
+  /*
+   * Merge the selected values.
+   *
+   * Register allocation will resolve the PHI
+   * into the appropriate register copies.
+   */
+  BuildMI(
+      *ContBB,
+      ContBB->begin(),
+      DL,
+      TII.get(TargetOpcode::PHI),
+      Dst
+  )
+      .addReg(TVal)
+      .addMBB(TrueBB)
+      .addReg(FVal)
+      .addMBB(FalseBB);
 
+  /*
+   * Remove the original SELECT_CC_PSEUDO.
+   */
   MI.eraseFromParent();
+
   return ContBB;
 }
 
@@ -1093,4 +1271,27 @@ MachineBasicBlock *LTHLTargetLowering::emitShift(MachineInstr &MI,
 
   MI.eraseFromParent();
   return ExitBB;
+}
+
+TargetLowering::ConstraintType
+LTHLTargetLowering::getConstraintType(
+    StringRef Constraint
+) const {
+  if (Constraint == "r")
+    return C_RegisterClass;
+
+  return TargetLowering::getConstraintType(Constraint);
+}
+
+std::pair<unsigned, const TargetRegisterClass *>
+LTHLTargetLowering::getRegForInlineAsmConstraint(
+    const TargetRegisterInfo *TRI,
+    StringRef Constraint,
+    MVT VT
+) const {
+  if (Constraint == "r" && VT == MVT::i32)
+    return {0, &LTHL::GPRRegClass};
+
+  return TargetLowering::getRegForInlineAsmConstraint(
+      TRI, Constraint, VT);
 }

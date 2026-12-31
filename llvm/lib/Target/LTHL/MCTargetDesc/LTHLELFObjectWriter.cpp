@@ -37,17 +37,22 @@ protected:
       return ELF::R_LTHL_PC16;
     case LTHL::fixup_lthl_imm24:
       return ELF::R_LTHL_ABS24;
+    case LTHL::fixup_lthl_hi16:
+      return ELF::R_LTHL_HI16;
+
+    case LTHL::fixup_lthl_lo16:
+      return ELF::R_LTHL_LO16;
     case LTHL::fixup_lthl_calltarget:
       return ELF::R_LTHL_ABS32;
     case FK_Data_1:
     case FK_Data_2:
-    case FK_Data_4:
-    case FK_Data_8:
-      // Generic .byte/.short/.word/.quad directives -- no LTHL-specific
-      // relocation kind to distinguish them by, same convention every
-      // other target's writer follows for the FK_Data_* fallthrough.
       return ELF::R_LTHL_NONE;
-    default:
+
+    case FK_Data_4:
+      return ELF::R_LTHL_ABS32;
+
+    case FK_Data_8:
+      report_fatal_error("LTHL: 64-bit absolute data relocations unsupported");default:
       llvm_unreachable("Invalid fixup kind for LTHL!");
     }
   }
